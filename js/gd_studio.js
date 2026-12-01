@@ -17,7 +17,7 @@ if (!lxApi || !lxApi.EVENT_NAMES || typeof lxApi.on !== 'function' ||
 }
 
 const API_BASE = 'https://music-api.gdstudio.xyz/api.php';
-const DEBUG = true;
+const DEBUG = false;
 const REQUEST_TIMEOUT = 5500;
 const SEARCH_COUNT = 6;
 const MATCH_THRESHOLD = 0.60;
