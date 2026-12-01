@@ -1,4 +1,8 @@
 {
+  "logos": {
+    "count": 0,
+    "files": []
+  },
   "wallpapers": {
     "count": 19,
     "files": [
@@ -23,18 +27,6 @@
       "vivo/wp9.jpg"
     ]
   },
-  "avatars": {
-    "count": 0,
-    "files": []
-  },
-  "fonts": {
-    "count": 0,
-    "files": []
-  },
-  "logos": {
-    "count": 0,
-    "files": []
-  },
   "icon": {
     "count": 0,
     "files": []
@@ -44,6 +36,14 @@
     "files": [
       "gd_studio.js"
     ]
+  },
+  "fonts": {
+    "count": 0,
+    "files": []
+  },
+  "avatars": {
+    "count": 0,
+    "files": []
   },
   "temp": {
     "count": 0,
