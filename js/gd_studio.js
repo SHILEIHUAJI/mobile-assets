@@ -1,7 +1,8 @@
+
 /*
  * @name GD Studio
- * @description 国内与国际双 API 节点并发竞速，首个有效播放链接立即返回
- * @version 1.5.0
+ * @description 国内与国际双 API 节点竞速，首个有效播放链接立即返回
+ * @version 1.5.1
  * @author LS•OpenAI
  * @homepage https://music-api.gdstudio.xyz/
  *
@@ -34,10 +35,16 @@ const API_NODES = [
   },
 ];
 
-const REQUEST_TIMEOUT = 5500;
-const DEBUG = true;
+const REQUEST_TIMEOUT = 5000;
+const DEBUG = false;
 const SEARCH_COUNT = 6;
-const MATCH_THRESHOLD = 0.60;
+const MATCH_THRESHOLD = 0.72;
+
+// API 调用频率保护：48 次 / 5 分钟
+const API_RATE_LIMIT = 48;
+const API_RATE_WINDOW = 300000;
+
+let requestTimestamps = [];
 
 // ============================================================
 // 2. 音乐平台映射
@@ -62,6 +69,14 @@ const QUALITY_MAP = {
   'flac24bit': '999',
 };
 
+const QUALITY_NAMES = {
+  '128': '128k',
+  '192': '192k',
+  '320': '320k',
+  '740': 'FLAC 档位',
+  '999': 'FLAC 24bit 档位',
+};
+
 // ============================================================
 // 3. 基础工具
 // ============================================================
@@ -73,7 +88,7 @@ function now() {
 function log() {
   if (DEBUG && typeof console !== 'undefined' && console.log) {
     const args = Array.prototype.slice.call(arguments);
-    args.unshift('[GD Studio 1.5.0-test]');
+    args.unshift('[GD Studio 1.5.1]');
     console.log.apply(console, args);
   }
 }
@@ -95,113 +110,155 @@ function makeUrl(params, apiBase) {
 }
 
 // ============================================================
-// 4. HTTP 请求
+// 4. API 请求频率保护
+// ============================================================
+
+function waitForRequestSlot() {
+  return new Promise((resolve) => {
+
+    function checkSlot() {
+      const current = now();
+
+      requestTimestamps = requestTimestamps.filter(
+        (timestamp) =>
+          current - timestamp < API_RATE_WINDOW
+      );
+
+      if (requestTimestamps.length < API_RATE_LIMIT) {
+        requestTimestamps.push(current);
+        resolve();
+        return;
+      }
+
+      const waitTime = Math.max(
+        100,
+        requestTimestamps[0] +
+        API_RATE_WINDOW -
+        current +
+        50
+      );
+
+      log('API 请求频率保护，等待 ' + waitTime + 'ms');
+
+      setTimeout(checkSlot, waitTime);
+    }
+
+    checkSlot();
+  });
+}
+
+// ============================================================
+// 5. HTTP 请求
 // ============================================================
 
 function httpGet(url, label) {
   const started = now();
 
-  return new Promise((resolve, reject) => {
-    try {
-      lxApi.request(url, {
-        method: 'GET',
-        timeout: REQUEST_TIMEOUT,
-        headers: {
-          'User-Agent': 'Mozilla/5.0',
-        },
-      }, (err, resp, body) => {
+  return waitForRequestSlot().then(() => {
 
-        const elapsed = now() - started;
+    return new Promise((resolve, reject) => {
+      try {
+        lxApi.request(url, {
+          method: 'GET',
+          timeout: REQUEST_TIMEOUT,
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+          },
+        }, (err, resp, body) => {
 
-        if (err) {
+          const elapsed = now() - started;
+
+          if (err) {
+            log(
+              (label || 'HTTP') +
+              ' 失败 ' + elapsed + 'ms:',
+              err.message || err
+            );
+
+            reject(err);
+            return;
+          }
+
+          let data = body;
+
+          if (data === undefined || data === null) {
+            data = resp && resp.body;
+          }
+
+          const status =
+            (resp && resp.statusCode) || 'unknown';
+
+          const headers =
+            (resp && resp.headers) || {};
+
+          const contentType =
+            headers['content-type'] ||
+            headers['Content-Type'] ||
+            'unknown';
+
+          const finalUrl =
+            (resp && (resp.url || resp.responseUrl)) || url;
+
           log(
             (label || 'HTTP') +
-            ' 失败 ' + elapsed + 'ms:',
-            err.message || err
+            ' 响应 ' + elapsed + 'ms' +
+            ' status=' + status +
+            ' content-type=' + contentType +
+            ' url=' + finalUrl
           );
-          reject(err);
-          return;
-        }
 
-        let data = body;
+          if (typeof data === 'string') {
+            const text = data
+              .replace(/^\uFEFF/, '')
+              .trim();
 
-        if (data === undefined || data === null) {
-          data = resp && resp.body;
-        }
+            if (Number(status) < 200 ||
+                Number(status) >= 300) {
+              reject(new Error(
+                'GD Studio HTTP ' + status +
+                ' content-type=' + contentType +
+                ' body=' + text.slice(0, 180)
+              ));
+              return;
+            }
 
-        const status =
-          (resp && resp.statusCode) || 'unknown';
+            try {
+              data = JSON.parse(text);
+            } catch (_) {
+              const htmlLike =
+                /^<(?:!doctype\s+html|html|head|body)\b/i.test(text);
 
-        const headers =
-          (resp && resp.headers) || {};
-
-        const contentType =
-          headers['content-type'] ||
-          headers['Content-Type'] ||
-          'unknown';
-
-        const finalUrl =
-          (resp && (resp.url || resp.responseUrl)) || url;
-
-        log(
-          (label || 'HTTP') +
-          ' 响应 ' + elapsed + 'ms' +
-          ' status=' + status +
-          ' content-type=' + contentType +
-          ' url=' + finalUrl
-        );
-
-        if (typeof data === 'string') {
-          const text = data
-            .replace(/^\uFEFF/, '')
-            .trim();
+              reject(new Error(
+                'GD Studio 返回非 JSON' +
+                (htmlLike ? '（疑似网页/网关拦截）' : '') +
+                ' HTTP ' + status +
+                ' content-type=' + contentType +
+                ' body=' + text.slice(0, 180)
+              ));
+              return;
+            }
+          }
 
           if (Number(status) < 200 ||
               Number(status) >= 300) {
             reject(new Error(
               'GD Studio HTTP ' + status +
-              ' content-type=' + contentType +
-              ' body=' + text.slice(0, 180)
+              ' content-type=' + contentType
             ));
             return;
           }
 
-          try {
-            data = JSON.parse(text);
-          } catch (_) {
-            const htmlLike =
-              /^<(?:!doctype\s+html|html|head|body)\b/i.test(text);
-
-            reject(new Error(
-              'GD Studio 返回非 JSON' +
-              (htmlLike ? '（疑似网页/网关拦截）' : '') +
-              ' HTTP ' + status +
-              ' content-type=' + contentType +
-              ' body=' + text.slice(0, 180)
-            ));
-            return;
-          }
-        }
-
-        if (Number(status) < 200 ||
-            Number(status) >= 300) {
-          reject(new Error(
-            'GD Studio HTTP ' + status +
-            ' content-type=' + contentType
-          ));
-          return;
-        }
-
-        resolve(data);
-      });
-    } catch (error) {
-      reject(error);
-    }
+          resolve(data);
+        });
+      } catch (error) {
+        reject(error);
+      }
+    });
   });
 }
 
 // ============================================================
-// 5. 音乐信息解析
+// 6. 音乐信息解析
 // ============================================================
 
 function getTrackId(info) {
@@ -310,39 +367,138 @@ function getResults(data) {
 }
 
 // ============================================================
-// 6. 歌曲匹配
+// 7. 歌曲版本识别
+// ============================================================
+
+// 这些版本标签只用于匹配判断，不修改实际歌曲名称。
+
+const VERSION_GROUPS = [
+  {
+    name: 'live',
+    pattern: /live|现场|演唱会|实况/i,
+  },
+  {
+    name: 'remix',
+    pattern: /remix|混音|重混/i,
+  },
+  {
+    name: 'dj',
+    pattern: /\bdj\b|串烧/i,
+  },
+  {
+    name: 'cover',
+    pattern: /\bcover\b|翻唱/i,
+  },
+  {
+    name: 'instrumental',
+    pattern: /instrumental|伴奏|纯音乐|无人声/i,
+  },
+  {
+    name: 'karaoke',
+    pattern: /karaoke|卡拉ok|ktv/i,
+  },
+  {
+    name: 'sped',
+    pattern: /sped\s*up|加速版|加速/i,
+  },
+  {
+    name: 'slowed',
+    pattern: /slowed|慢速版|降速版/i,
+  },
+  {
+    name: 'demo',
+    pattern: /\bdemo\b|小样/i,
+  },
+  {
+    name: 'acoustic',
+    pattern: /acoustic|不插电/i,
+  },
+];
+
+function getVersionTags(title) {
+  const value = String(title || '');
+  const tags = [];
+
+  VERSION_GROUPS.forEach((group) => {
+    if (group.pattern.test(value)) {
+      tags.push(group.name);
+    }
+  });
+
+  return tags;
+}
+
+function hasVersionMismatch(wantedTitle, foundTitle) {
+  const wantedTags = getVersionTags(wantedTitle);
+  const foundTags = getVersionTags(foundTitle);
+
+  // 请求版本与候选版本不一致时拒绝匹配。
+  if (wantedTags.length !== foundTags.length) {
+    return true;
+  }
+
+  for (let i = 0; i < wantedTags.length; i += 1) {
+    if (foundTags.indexOf(wantedTags[i]) < 0) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// ============================================================
+// 8. 歌曲匹配
 // ============================================================
 
 function scoreTrack(item, title, artist) {
-  const wantedTitle = normalizeText(title);
+  if (!item) return 0;
 
-  const foundTitle = normalizeText(
-    item && (item.name || item.title)
+  const rawFoundTitle = String(
+    item.name || item.title || ''
   );
+
+  const wantedTitle = normalizeText(title);
+  const foundTitle = normalizeText(rawFoundTitle);
 
   const wantedArtist = normalizeText(artist);
 
   const foundArtist = normalizeText(
     artistText(
-      item && (
-        item.artist ||
-        item.singer ||
-        item.artists
-      )
+      item.artist ||
+      item.singer ||
+      item.artists
     )
   );
 
   if (!wantedTitle || !foundTitle) return 0;
 
-  let score = 0;
+  // 优先排除 Live、DJ、翻唱、伴奏等版本误匹配。
+  if (hasVersionMismatch(title, rawFoundTitle)) {
+    return 0;
+  }
+
+  // 标题评分：最高 0.72。
+  let titleScore = 0;
 
   if (wantedTitle === foundTitle) {
-    score = 0.80;
+    titleScore = 0.72;
   } else if (
     foundTitle.indexOf(wantedTitle) >= 0 ||
     wantedTitle.indexOf(foundTitle) >= 0
   ) {
-    score = 0.58;
+    const shorter = Math.min(
+      wantedTitle.length,
+      foundTitle.length
+    );
+
+    const longer = Math.max(
+      wantedTitle.length,
+      foundTitle.length
+    );
+
+    const ratio = shorter / longer;
+
+    titleScore = ratio >= 0.85 ? 0.55 : 0.42;
   } else {
     const words = wantedTitle.split(' ').filter(Boolean);
 
@@ -350,27 +506,36 @@ function scoreTrack(item, title, artist) {
       foundTitle.indexOf(word) >= 0
     ).length;
 
-    score = words.length
-      ? 0.50 * hits / words.length
+    titleScore = words.length
+      ? 0.45 * hits / words.length
       : 0;
   }
 
+  // 歌手评分：最高 0.28。
+  let artistScore = 0;
+
   if (wantedArtist && foundArtist) {
-    if (wantedArtist === foundArtist) {
-      score += 0.20;
-    } else if (
+
+    // 两边都有歌手信息，但明显不是同一歌手，直接拒绝。
+    const artistMatches =
+      wantedArtist === foundArtist ||
       foundArtist.indexOf(wantedArtist) >= 0 ||
-      wantedArtist.indexOf(foundArtist) >= 0
-    ) {
-      score += 0.12;
+      wantedArtist.indexOf(foundArtist) >= 0;
+
+    if (!artistMatches) {
+      return 0;
     }
+
+    artistScore = wantedArtist === foundArtist
+      ? 0.28
+      : 0.22;
   }
 
-  return Math.min(score, 1);
+  return Math.min(titleScore + artistScore, 1);
 }
 
 // ============================================================
-// 7. 首个成功请求竞速
+// 9. 首个成功请求竞速
 // ============================================================
 
 function firstSuccess(tasks) {
@@ -422,7 +587,40 @@ function firstSuccess(tasks) {
 }
 
 // ============================================================
-// 8. 指定节点直接取流
+// 10. 音质信息辅助
+// ============================================================
+
+function getQualityName(br) {
+  if (br === undefined || br === null) {
+    return '未知';
+  }
+
+  return QUALITY_NAMES[String(br)] || '未识别档位(' + br + ')';
+}
+
+function getSizeText(size) {
+  if (size === undefined || size === null || size === '') {
+    return '未知';
+  }
+
+  if (typeof size === 'number' && isFinite(size)) {
+    if (size >= 1024 * 1024) {
+      return (size / 1024 / 1024).toFixed(2) + ' MB';
+    }
+
+    if (size >= 1024) {
+      return (size / 1024).toFixed(2) + ' KB';
+    }
+
+    return size + ' B';
+  }
+
+  // API 如果已经返回格式化后的字符串，则原样保留。
+  return String(size);
+}
+
+// ============================================================
+// 11. 指定节点直接取流
 // ============================================================
 
 function requestUrl(source, id, br, node) {
@@ -446,11 +644,18 @@ function requestUrl(source, id, br, node) {
       );
     }
 
+    const actualBr =
+      data.br !== undefined &&
+      data.br !== null
+        ? data.br
+        : br;
+
     log(
       node.name +
       ' 取流成功 source=' + source +
-      ' br=' +
-      (data.br !== undefined ? data.br : br)
+      ' 请求档位=' + getQualityName(br) +
+      ' API返回档位=' + getQualityName(actualBr) +
+      ' 文件大小=' + getSizeText(data.size)
     );
 
     return data.url;
@@ -458,7 +663,7 @@ function requestUrl(source, id, br, node) {
 }
 
 // ============================================================
-// 9. 指定节点搜索并取流
+// 12. 指定节点搜索并取流
 // ============================================================
 
 function searchAndFetch(source, title, artist, br, node) {
@@ -497,14 +702,9 @@ function searchAndFetch(source, title, artist, br, node) {
         }
       });
 
-      const candidateId = best &&
-        (
-          best.id !== undefined
-            ? best.id
-            : best.track_id !== undefined
-              ? best.track_id
-              : best.rid
-        );
+      const candidateId = best
+        ? getTrackId(best)
+        : null;
 
       if (!best ||
           bestScore < MATCH_THRESHOLD ||
@@ -522,7 +722,10 @@ function searchAndFetch(source, title, artist, br, node) {
         node.name +
         ' 匹配 source=' + source +
         ' score=' + bestScore.toFixed(2) +
-        ' name=' + (best.name || best.title || 'unknown')
+        ' name=' + (best.name || best.title || 'unknown') +
+        ' artist=' + artistText(
+          best.artist || best.singer || best.artists
+        )
       );
 
       return requestUrl(
@@ -545,40 +748,77 @@ function searchAndFetch(source, title, artist, br, node) {
 }
 
 // ============================================================
-// 10. 单节点内部竞速
+// 13. 单节点内部请求调度
 // ============================================================
 
+// 先尝试原平台 ID 直连。
+// 只有直连失败，才依次搜索备用平台。
+
 function runNode(node, nativeSource, id, title, artist, br) {
-  const tasks = [];
 
-  if (id !== null) {
-    tasks.push(() =>
-      requestUrl(nativeSource, id, br, node)
-    );
-  }
+  function tryFallbackSources(index) {
+    if (index >= DOMESTIC_FALLBACK_SOURCES.length) {
+      return Promise.reject(
+        new Error(node.name + ' 所有备用平台均失败')
+      );
+    }
 
-  if (title) {
-    DOMESTIC_FALLBACK_SOURCES.forEach((fallbackSource) => {
+    const fallbackSource =
+      DOMESTIC_FALLBACK_SOURCES[index];
 
-      if (fallbackSource !== nativeSource) {
-        tasks.push(() =>
-          searchAndFetch(
-            fallbackSource,
-            title,
-            artist,
-            br,
-            node
-          )
-        );
-      }
+    if (fallbackSource === nativeSource) {
+      return tryFallbackSources(index + 1);
+    }
+
+    return searchAndFetch(
+      fallbackSource,
+      title,
+      artist,
+      br,
+      node
+    ).catch((error) => {
+
+      log(
+        node.name +
+        ' 备用平台 ' + fallbackSource +
+        ' 失败：' + (error.message || error)
+      );
+
+      return tryFallbackSources(index + 1);
     });
   }
 
-  return firstSuccess(tasks);
+  let directTask = Promise.reject(
+    new Error('没有可用的原平台 ID')
+  );
+
+  if (id !== null && id !== undefined) {
+    directTask = requestUrl(
+      nativeSource,
+      id,
+      br,
+      node
+    );
+  }
+
+  return directTask.catch((error) => {
+
+    log(
+      node.name +
+      ' 原平台直连失败：' +
+      (error.message || error)
+    );
+
+    if (!title) {
+      throw error;
+    }
+
+    return tryFallbackSources(0);
+  });
 }
 
 // ============================================================
-// 11. 国内与国际双节点并发竞速
+// 14. 国内与国际双节点并发竞速
 // ============================================================
 
 function getMusicUrl(sourceKey, musicInfo, quality) {
@@ -599,12 +839,19 @@ function getMusicUrl(sourceKey, musicInfo, quality) {
     ' id=' + id +
     ' quality=' + quality +
     ' br=' + br +
-    ' title=' + title
+    ' title=' + title +
+    ' artist=' + artist
   );
 
   if (!nativeSource) {
     return Promise.reject(
       new Error('未配置平台映射：' + sourceKey)
+    );
+  }
+
+  if (id === null && !title) {
+    return Promise.reject(
+      new Error('缺少歌曲 ID 和歌曲名称，无法取流')
     );
   }
 
@@ -658,7 +905,7 @@ function getMusicUrl(sourceKey, musicInfo, quality) {
 }
 
 // ============================================================
-// 12. 洛雪自定义源事件注册
+// 15. 洛雪自定义源事件注册
 // ============================================================
 
 lxApi.on(lxApi.EVENT_NAMES.request, ({ source, action, info }) => {
@@ -690,7 +937,7 @@ lxApi.on(lxApi.EVENT_NAMES.request, ({ source, action, info }) => {
 });
 
 // ============================================================
-// 13. 初始化
+// 16. 初始化
 // ============================================================
 
 lxApi.send(lxApi.EVENT_NAMES.inited, {
@@ -733,7 +980,4 @@ lxApi.send(lxApi.EVENT_NAMES.inited, {
         'flac24bit',
       ],
     },
-  },
-});
-
-log('初始化完成 v1.5.0-test；国内/国际 API 双节点并发竞速');
+        }
