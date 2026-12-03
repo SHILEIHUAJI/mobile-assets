@@ -3,7 +3,7 @@
  * @description 国内与国际双 API 节点竞速，首个有效播放链接立即返回
  * @version 1.5.2
  * @author LS•OpenAI
- * @homepage https://music-api.gdstudio.xyz/
+ * @homepage https://github.com/SHILEIHUAJI/
  *
  * API 来源：GD音乐台
  * 仅供学习研究，非商业使用；使用 API 请注明出处。
