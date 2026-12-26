@@ -1,15 +1,9 @@
 {
-  "js": {
-    "count": 1,
-    "files": [
-      "gd_studio.js"
-    ]
-  },
-  "avatars": {
+  "fonts": {
     "count": 0,
     "files": []
   },
-  "icon": {
+  "logos": {
     "count": 0,
     "files": []
   },
@@ -37,20 +31,26 @@
       "vivo/wp9.jpg"
     ]
   },
-  "logos": {
-    "count": 0,
-    "files": []
-  },
-  "fonts": {
+  "icon": {
     "count": 0,
     "files": []
   },
   "python": {
     "count": 2,
     "files": [
-      "MissAV.py",
+      "Missav-opt.py",
       "README"
     ]
+  },
+  "js": {
+    "count": 1,
+    "files": [
+      "gd_studio.js"
+    ]
+  },
+  "avatars": {
+    "count": 0,
+    "files": []
   },
   "temp": {
     "count": 0,
