@@ -1,4 +1,8 @@
 {
+  "fonts": {
+    "count": 0,
+    "files": []
+  },
   "logos": {
     "count": 0,
     "files": []
@@ -31,15 +35,17 @@
     "count": 0,
     "files": []
   },
+  "python": {
+    "count": 1,
+    "files": [
+      "README"
+    ]
+  },
   "js": {
     "count": 1,
     "files": [
       "gd_studio.js"
     ]
-  },
-  "fonts": {
-    "count": 0,
-    "files": []
   },
   "avatars": {
     "count": 0,
